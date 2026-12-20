@@ -28,14 +28,16 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 - **Office/other documents** are printed via the Windows default app's print command for that file type. The matching app must be installed (e.g., Microsoft Word for `.docx`, Excel for `.xlsx`) and able to print on this PC. Paper size/printer control may depend on that app's defaults.
 - For best/most reliable results, use **PDF**.
 
-## Preview and resize on the phone
+## Preview, resize, and multiple files
 
-1. Choose a file on the upload page.
-2. A preview appears immediately:
+1. Choose **one or more files** on the upload page.
+2. Every selected file is shown in a clear list with its number, thumbnail/icon, name, size, and type. Tap a file row to preview/adjust it, or use its **trash button** to remove it before sending.
+3. A preview appears immediately:
    - **Images**: shown in the page. Use **Print size** (25%–100% of fit-to-page) and **Rotate** buttons to adjust before sending.
    - **PDFs**: shown in an embedded preview with an **Open preview in new tab** link. Resize controls do not apply to PDFs.
    - Other files: a message says preview is unavailable.
-3. The size/rotation you choose is applied when the file is printed or placed into a Word document.
+4. Size and rotation are saved **per file**. Copies, paper size, and the other print options are shared by all selected files.
+5. The size/rotation you choose is applied when each file is printed or placed into a Word document.
 
 ## Edit in Word before printing
 
@@ -45,9 +47,9 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 4. Send the file. It is **not printed yet**.
 5. On the Windows PC, the file opens in Microsoft Word (or the default app for unsupported types).
 6. Edit/size/crop the file in Word and **save** it.
-7. Back on the webpage, find the file under **"Files waiting after editing"** and press **Print**.
+7. Back on the webpage, find each file under **"Files waiting after editing"** and press **Print** when it is ready.
 
-The waiting list also has **Open again** and **Delete** buttons. Print settings from the original upload are remembered.
+Each selected file becomes its own waiting-list item. The waiting list also has **Open again** and **Delete** buttons. Print settings from the original upload are remembered.
 
 ## Software needed
 

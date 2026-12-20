@@ -81,9 +81,22 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
 .preview-controls input[type=range]{padding:0}
 .preview-buttons{display:flex;gap:8px}
 .preview-buttons button{width:auto;margin:0;padding:8px 10px;font-size:14px}
-.file-list{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
-.file-list button{width:auto;margin:0;padding:6px 9px;font-size:13px;background:#e5eef6;color:#1769aa;border:1px solid #cfe3f3}
-.file-list button.active{background:#1769aa;color:#fff}
+.selected-title{font-weight:bold;color:#1769aa;margin-bottom:8px;font-size:14px}
+.selected-title .note{font-weight:normal;font-size:12px}
+.file-list{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.file-row{display:flex;align-items:center;gap:6px;background:#fff;border:1px solid #d7e3ee;border-radius:8px}
+.file-row.active{background:#eaf4fb;border-color:#1769aa;box-shadow:inset 0 0 0 1px #1769aa}
+.file-open{flex:1 1 auto;width:auto;margin:0;padding:8px 10px;border:0;background:transparent;color:#222;font-size:14px;text-align:left;display:flex;align-items:center;gap:10px;border-radius:8px}
+.file-remove{flex:0 0 auto;width:38px;height:38px;margin:0 8px 0 0;padding:0;border:1px solid #f3c2c2;border-radius:8px;background:#fff1f1;color:#b91c1c;font-size:18px;line-height:1}
+.file-remove:hover{background:#ffe0e0}
+.file-index{flex:0 0 26px;height:26px;border-radius:50%;background:#1769aa;color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:bold}
+.file-thumb{flex:0 0 38px;width:38px;height:38px;object-fit:cover;border-radius:6px;background:#f1f5f9;border:1px solid #e2e8f0}
+.file-icon{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:bold;color:#1769aa}
+.file-detail{flex:1 1 auto;min-width:0}
+.file-name{display:block;font-weight:bold;overflow-wrap:anywhere}
+.file-meta{display:block;font-size:12px;color:#666;margin-top:2px}
+.file-view{display:none;flex:0 0 auto;font-size:11px;font-weight:bold;color:#1769aa}
+.file-row.active .file-view{display:block}
 .preview-status{font-size:13px;color:#555;margin-top:8px}
 @media (max-width:520px){.grid{grid-template-columns:1fr}.preview-controls{grid-template-columns:1fr}}
 </style></head><body><main>
@@ -108,7 +121,7 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     </div>
     <form method="post" action="{{ url_for('pending_open', token=item.token) }}"><button class="small gray" type="submit">Open again</button></form>
     <form method="post" action="{{ url_for('pending_print', token=item.token) }}"><button class="small print-btn" type="submit">Print</button></form>
-    <form method="post" action="{{ url_for('pending_delete', token=item.token) }}" onsubmit="return confirm('Delete this pending file?')"><button class="small red" type="submit">Delete</button></form>
+    <form method="post" action="{{ url_for('pending_delete', token=item.token) }}" onsubmit="return confirm('Delete this pending file?')"><button class="small red" type="submit">&#128465; Delete</button></form>
   </div>
   {% endfor %}
 </section>
@@ -119,7 +132,10 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
 
 <div id="previewBox" class="preview">
   <div class="preview-title">Preview &amp; adjust</div>
-  <div id="fileList" class="file-list" hidden></div>
+  <div id="selectionBox" hidden>
+    <div class="selected-title">Selected files (<span id="fileCount">0</span>) <span class="note">— tap a file to preview and adjust it</span></div>
+    <div id="fileList" class="file-list"></div>
+  </div>
   <div id="previewStage" class="preview-stage">
     <img id="previewImage" src="" alt="Image preview" hidden>
     <iframe id="previewFrame" title="PDF preview" hidden></iframe>
@@ -241,6 +257,8 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
 
   var fileInput = document.getElementById('fileInput');
   var previewBox = document.getElementById('previewBox');
+  var selectionBox = document.getElementById('selectionBox');
+  var fileCount = document.getElementById('fileCount');
   var fileList = document.getElementById('fileList');
   var fileSettings = document.getElementById('fileSettings');
   var previewImage = document.getElementById('previewImage');
@@ -257,10 +275,18 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
   var states = [];
   var selectedIndex = 0;
   var buttons = [];
+  var rows = [];
   var settingInputs = [];
 
   function isImage(file) { return file.type.indexOf('image/') === 0; }
   function isPdf(file) { return file.type === 'application/pdf' || /\\.pdf$/i.test(file.name); }
+
+  function formatBytes(bytes) {
+    if (bytes === undefined || bytes === null) { return ''; }
+    if (bytes < 1024) { return bytes + ' B'; }
+    if (bytes < 1024 * 1024) { return (bytes / 1024).toFixed(1) + ' KB'; }
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
 
   function applyTransform(save) {
     var state = states[selectedIndex];
@@ -280,8 +306,8 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     selectedIndex = index;
     var state = states[index];
     if (!state) { return; }
-    for (var i = 0; i < buttons.length; i++) {
-      if (buttons[i]) { buttons[i].className = (i === index ? 'active' : ''); }
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i]) { rows[i].className = (i === index ? 'file-row active' : 'file-row'); }
     }
     previewImage.hidden = true;
     previewFrame.hidden = true;
@@ -332,14 +358,147 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     });
   }
 
+  function rebuildSettings() {
+    if (fileSettings) { fileSettings.innerHTML = ''; }
+    settingInputs = [];
+    if (fileSettings) {
+      var ready = document.createElement('input');
+      ready.type = 'hidden';
+      ready.name = 'selection_ready';
+      ready.value = '1';
+      fileSettings.appendChild(ready);
+    }
+    for (var i = 0; i < states.length; i++) {
+      states[i].index = i;
+      var keep = document.createElement('input');
+      keep.type = 'hidden';
+      keep.name = 'keep_index';
+      keep.value = String(states[i].sourceIndex);
+      if (fileSettings) { fileSettings.appendChild(keep); }
+
+      var input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = 'settings_' + states[i].sourceIndex;
+      input.value = JSON.stringify({scale: states[i].scale, rotation: states[i].rotation});
+      if (fileSettings) { fileSettings.appendChild(input); }
+      settingInputs.push(input);
+    }
+  }
+
+  function buildRow(state, index) {
+    var file = state.file;
+    var row = document.createElement('div');
+    row.className = 'file-row';
+
+    var open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'file-open';
+    open.setAttribute('aria-label', 'Preview ' + file.name);
+
+    var badge = document.createElement('span');
+    badge.className = 'file-index';
+    badge.textContent = String(index + 1);
+    open.appendChild(badge);
+
+    var detail = document.createElement('span');
+    detail.className = 'file-detail';
+    var nameSpan = document.createElement('span');
+    nameSpan.className = 'file-name';
+    nameSpan.textContent = file.name;
+    var metaSpan = document.createElement('span');
+    metaSpan.className = 'file-meta';
+    var ext = (file.name.split('.').pop() || 'FILE').toUpperCase();
+    if (isImage(file)) {
+      metaSpan.textContent = 'Image • ' + formatBytes(file.size);
+    } else if (isPdf(file)) {
+      metaSpan.textContent = 'PDF • ' + formatBytes(file.size) + ' • preview';
+    } else {
+      metaSpan.textContent = ext + ' • ' + formatBytes(file.size) + ' • no preview';
+    }
+    detail.appendChild(nameSpan);
+    detail.appendChild(metaSpan);
+    open.appendChild(detail);
+
+    if (isImage(file)) {
+      var thumb = document.createElement('img');
+      thumb.className = 'file-thumb';
+      thumb.alt = '';
+      thumb.onload = function () {
+        metaSpan.textContent = 'Image • ' + thumb.naturalWidth + ' × ' + thumb.naturalHeight + ' • ' + formatBytes(file.size);
+      };
+      thumb.src = state.url;
+      open.insertBefore(thumb, detail);
+    } else {
+      var icon = document.createElement('span');
+      icon.className = 'file-thumb file-icon';
+      icon.textContent = isPdf(file) ? 'PDF' : ext.slice(0, 4);
+      open.insertBefore(icon, detail);
+    }
+
+    var view = document.createElement('span');
+    view.className = 'file-view';
+    view.textContent = 'VIEWING';
+    open.appendChild(view);
+    open.addEventListener('click', function () { selectFile(index); });
+
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'file-remove';
+    remove.setAttribute('aria-label', 'Remove ' + file.name);
+    remove.title = 'Remove ' + file.name;
+    remove.innerHTML = '&#128465;';
+    remove.addEventListener('click', function () { removeFile(index); });
+
+    row.appendChild(open);
+    row.appendChild(remove);
+    return row;
+  }
+
+  function rebuildRows() {
+    if (fileList) { fileList.innerHTML = ''; }
+    buttons = [];
+    rows = [];
+    for (var i = 0; i < states.length; i++) {
+      var row = buildRow(states[i], i);
+      if (fileList) { fileList.appendChild(row); }
+      rows.push(row);
+      buttons.push(row.querySelector('.file-open'));
+    }
+    if (fileCount) { fileCount.textContent = String(states.length); }
+  }
+
+  function removeFile(index) {
+    if (!states[index]) { return; }
+    URL.revokeObjectURL(states[index].url);
+    states.splice(index, 1);
+    rebuildSettings();
+    rebuildRows();
+    if (!states.length) {
+      selectedIndex = 0;
+      previewBox.classList.remove('show');
+      if (selectionBox) { selectionBox.hidden = true; }
+      previewImage.hidden = true;
+      previewFrame.hidden = true;
+      previewFrame.src = '';
+      previewOpen.hidden = true;
+      imageControls.hidden = true;
+      previewStatus.hidden = true;
+      return;
+    }
+    selectFile(Math.min(index, states.length - 1));
+  }
+
   function clearPrevious() {
     for (var i = 0; i < states.length; i++) {
       if (states[i] && states[i].url) { URL.revokeObjectURL(states[i].url); }
     }
     states = [];
     buttons = [];
+    rows = [];
     settingInputs = [];
     selectedIndex = 0;
+    if (fileCount) { fileCount.textContent = '0'; }
+    if (selectionBox) { selectionBox.hidden = true; }
     if (fileList) { fileList.innerHTML = ''; }
     if (fileSettings) { fileSettings.innerHTML = ''; }
   }
@@ -348,31 +507,25 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     fileInput.addEventListener('change', function () {
       clearPrevious();
       var chosen = fileInput.files ? Array.prototype.slice.call(fileInput.files) : [];
-      if (!chosen.length) { previewBox.classList.remove('show'); return; }
-      previewBox.classList.add('show');
-
-      for (var i = 0; i < chosen.length; i++) {
-        var file = chosen[i];
-        var state = {index: i, file: file, url: URL.createObjectURL(file), scale: 100, rotation: 0};
-        states.push(state);
-
-        var input = document.createElement('input');
-        input.type = 'hidden';
-        input.name = 'settings_' + i;
-        input.value = JSON.stringify({scale: 100, rotation: 0});
-        if (fileSettings) { fileSettings.appendChild(input); }
-        settingInputs.push(input);
-
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = (i + 1) + '. ' + file.name;
-        btn.addEventListener('click', (function (idx) {
-          return function () { selectFile(idx); };
-        })(i));
-        if (fileList) { fileList.appendChild(btn); }
-        buttons.push(btn);
+      if (!chosen.length) {
+        previewBox.classList.remove('show');
+        if (selectionBox) { selectionBox.hidden = true; }
+        return;
       }
-      if (fileList) { fileList.hidden = false; }
+      previewBox.classList.add('show');
+      if (selectionBox) { selectionBox.hidden = false; }
+      for (var i = 0; i < chosen.length; i++) {
+        states.push({
+          index: i,
+          sourceIndex: i,
+          file: chosen[i],
+          url: URL.createObjectURL(chosen[i]),
+          scale: 100,
+          rotation: 0
+        });
+      }
+      rebuildSettings();
+      rebuildRows();
       selectFile(0);
     });
   }
@@ -921,8 +1074,23 @@ def pending_delete(token):
 @app.route("/", methods=["GET", "POST"])
 def upload():
     if request.method == "POST":
-        uploaded = request.files.getlist("files") or request.files.getlist("file")
-        uploaded = [f for f in uploaded if f and f.filename]
+        all_uploaded = request.files.getlist("files") or request.files.getlist("file")
+        if request.form.get("selection_ready") == "1":
+            keep = set()
+            for value in request.form.getlist("keep_index"):
+                try:
+                    keep.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+            uploaded = [
+                (i, f) for i, f in enumerate(all_uploaded)
+                if i in keep and f and f.filename
+            ]
+        else:
+            uploaded = [
+                (i, f) for i, f in enumerate(all_uploaded)
+                if f and f.filename
+            ]
         if not uploaded:
             flash("Choose at least one file first.")
             return redirect(url_for("upload"))
@@ -969,7 +1137,7 @@ def upload():
         skipped = []
         failed = []
 
-        for index, f in enumerate(uploaded):
+        for index, f in uploaded:
             original_name = f.filename
             name = secure_filename(original_name)
             ext = _ext(name)
