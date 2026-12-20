@@ -8,6 +8,7 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 - Phones on the **same Wi-Fi network** open the page and upload a file.
 - Uploaded files are saved to `print_queue/` and sent to the printer.
 - Supports **1–5 copies** and **A4 / Letter / Legal** paper size selection.
+- Optional print options (best-effort): page range, odd/even pages, color/grayscale, one/two-sided, orientation, and paper type.
 
 ## Supported file types
 
