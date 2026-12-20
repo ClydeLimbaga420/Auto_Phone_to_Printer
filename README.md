@@ -6,10 +6,12 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 
 - Hosts a simple upload page from a Windows desktop.
 - Phones on the **same Wi-Fi network** open the page and upload a file.
-- Uploaded files are saved to `print_queue/` and sent to the printer.
+- Uploaded files are briefly saved to `print_queue/`, sent to the printer, then deleted automatically.
 - Supports **1–5 copies** and **A4 / Letter / Legal** paper size selection.
 - Optional print options (best-effort): page range, odd/even pages, color/grayscale, one/two-sided, orientation, and paper type.
 - Optional **edit-in-Word workflow**: upload with "Open in Word on this PC before printing", edit/save on the desktop, then print from the waiting list.
+- **Preview before sending**: images and PDFs preview on the phone; images can be rotated and resized with a slider before upload.
+- **Multiple files**: select several files at once; each file keeps its own preview, size, and rotation settings.
 
 ## Supported file types
 
@@ -26,16 +28,59 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 - **Office/other documents** are printed via the Windows default app's print command for that file type. The matching app must be installed (e.g., Microsoft Word for `.docx`, Excel for `.xlsx`) and able to print on this PC. Paper size/printer control may depend on that app's defaults.
 - For best/most reliable results, use **PDF**.
 
+## Preview and resize on the phone
+
+1. Choose a file on the upload page.
+2. A preview appears immediately:
+   - **Images**: shown in the page. Use **Print size** (25%–100% of fit-to-page) and **Rotate** buttons to adjust before sending.
+   - **PDFs**: shown in an embedded preview with an **Open preview in new tab** link. Resize controls do not apply to PDFs.
+   - Other files: a message says preview is unavailable.
+3. The size/rotation you choose is applied when the file is printed or placed into a Word document.
+
 ## Edit in Word before printing
 
 1. On the upload page, tick **"Open in Word on this PC before printing"**.
 2. Optionally choose **Image size in Word** (images are automatically placed into a Word document).
-3. Send the file. It is **not printed yet**.
-4. On the Windows PC, the file opens in Microsoft Word (or the default app for unsupported types).
-5. Edit/size/crop the file in Word and **save** it.
-6. Back on the webpage, find the file under **"Files waiting after editing"** and press **Print**.
+3. The submit button changes to **"Send to Word editing"** when Word mode is selected, and the top **Print** buttons are hidden until you go back to normal upload mode.
+4. Send the file. It is **not printed yet**.
+5. On the Windows PC, the file opens in Microsoft Word (or the default app for unsupported types).
+6. Edit/size/crop the file in Word and **save** it.
+7. Back on the webpage, find the file under **"Files waiting after editing"** and press **Print**.
 
 The waiting list also has **Open again** and **Delete** buttons. Print settings from the original upload are remembered.
+
+## Software needed
+
+### Required
+
+| Software | Why it is needed | Download |
+| --- | --- | --- |
+| **Windows 10/11** | Runs the print server and connects to the USB printer | Already on the PC |
+| **Python 3.10 or newer** | Runs `app.py` | https://www.python.org/downloads/ |
+| **Printer + Windows driver** | Lets Windows print the uploaded files | Install from the printer manufacturer if not already installed |
+| **SumatraPDF** | Prints PDF/XPS/etc. and applies paper size/copies reliably | https://www.sumatrapdfreader.org/download-free-pdf-viewer |
+
+### Automatically installed by `setup.bat`
+
+These are Python packages listed in `requirements.txt`; you do **not** need to download them manually:
+
+- `Flask` — runs the webpage/upload server
+- `waitress` — reliable Windows web server for phone uploads
+- `Pillow` — image handling and QR/sign generation
+- `python-docx` — creates/edits Word documents from uploaded images
+- `qrcode` — creates Wi-Fi and webpage QR codes
+
+### Optional software
+
+| Software | When needed |
+| --- | --- |
+| **Microsoft Word** | Needed for the **"Open in Word before printing"** option and for editing DOC/DOCX files |
+| **Microsoft Excel** | Needed for printing/editing XLS/XLSX files through the default app |
+| **Microsoft PowerPoint** | Needed for printing/editing PPT/PPTX files through the default app |
+| **Modern browser** (Edge/Chrome) | Only to preview/print `sign/print_sign.html` |
+| **Microsoft Photos / Image Viewer** | Optional; images are printed through Windows directly, but a viewer is useful for checking files |
+
+Built into Windows: **PowerShell** and **.NET/System.Drawing** are used for image printing and Word automation, so no extra download is needed for those.
 
 ## Setup
 
@@ -44,7 +89,7 @@ The waiting list also has **Open again** and **Delete** buttons. Print settings 
 2. Install **SumatraPDF** from https://www.sumatrapdfreader.org/download-free-pdf-viewer  
    - Optional: copy portable `SumatraPDF.exe` into this folder (beside `app.py`).
    - If installed normally, make sure `SumatraPDF.exe` is available on `PATH`.
-3. Double-click `setup.bat` (installs Flask).
+3. Double-click `setup.bat` (installs all Python packages from `requirements.txt`).
 4. Double-click `start_print_server.bat`.
 5. Note the address shown in the console, e.g. `http://192.168.1.20:5000`.
 6. On a phone connected to the **same Wi-Fi**, open that address.
@@ -62,6 +107,7 @@ Edit the top of `app.py` if needed:
 - **Phone can't open the page:** allow Python through Windows Firewall on *Private* networks, and confirm both devices are on the same Wi-Fi (not guest Wi-Fi / client isolation).
 - **Nothing prints:** confirm the printer is on/connected and set as the Windows default (Settings > Devices > Printers & scanners). Test printing locally from the desktop first.
 - **DOCX/XLSX won't print:** make sure the matching Office app is installed and can print that file manually.
+- **Upload shows `POST / 400`:** restart the server with the updated `start_print_server.bat` (it now uses Waitress). Run `setup.bat` once so Waitress is installed. Try a smaller PDF if it still fails.
 - **Image won't print:** restart the server after updating the app (`Ctrl+C` in the server window, then run `start_print_server.bat` again). Images print via the built-in Windows printing API.
 - **Paper size ignored:** for PDF this is controlled by the app; for other formats, check the printer/app paper size preferences.
 
@@ -69,7 +115,8 @@ Edit the top of `app.py` if needed:
 
 - Designed for a **trusted local shop Wi-Fi**, not the public internet.
 - **Do not** port-forward port `5000` or expose this app to the internet.
-- Uploaded files are kept in `print_queue/`. Delete them periodically to protect customer privacy.
+- Uploaded files are deleted automatically about 60 seconds after the print job is sent. If a file is still open in Word, deletion is retried a few times.
+- If printing fails, the file is kept so the attendant can check it.
 - Customers may submit sensitive documents—have the attendant verify jobs before printing.
 
 ## Running

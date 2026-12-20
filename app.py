@@ -1,10 +1,11 @@
 from flask import Flask, request, render_template_string, redirect, url_for, flash, send_from_directory
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 from docx import Document
 from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Emu, Inches
-from PIL import Image as PILImage
+from PIL import Image as PILImage, ImageOps
 import json, os, subprocess, socket, threading, time, uuid
 from pathlib import Path
 
@@ -25,8 +26,12 @@ ALLOWED = SUMATRA_EXTS | OTHER_EXTS
 
 SUMATRA = Path(r"C:\Users\admin\AppData\Local\SumatraPDF\SumatraPDF.exe")  # Optional: put portable SumatraPDF.exe here
 PRINTER_NAME = "EPSON L6490 Series"  # Leave blank to use Windows default printer
+DELETE_AFTER_SECONDS = 60  # Remove queued files shortly after the print job is sent
+DELETE_RETRIES = 5         # Useful if a file is still open in Word
+DELETE_RETRY_SECONDS = 30
 app = Flask(__name__)
 app.secret_key = "change-this-local-shop-key"
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB per upload
 
 ACCEPT = ",".join("." + ext for ext in sorted(ALLOWED))
 
@@ -65,7 +70,22 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
 .pending-row button.small{width:auto;margin:0;padding:8px 10px;font-size:13px}
 .pending-row button.gray{background:#6b7280}
 .pending-row button.red{background:#b91c1c}
-@media (max-width:520px){.grid{grid-template-columns:1fr}}
+[hidden]{display:none!important}
+.preview{margin-top:14px;border:1px solid #d7e3ee;border-radius:10px;padding:12px;background:#fafbfc;display:none}
+.preview.show{display:block}
+.preview-title{font-weight:bold;color:#1769aa;margin-bottom:8px}
+.preview-stage{height:280px;display:flex;align-items:center;justify-content:center;overflow:auto;background:#fff;border:1px dashed #cbd5e1;border-radius:8px;padding:8px}
+.preview-stage img{max-width:100%;max-height:100%;object-fit:contain;transform-origin:center;transition:transform .15s}
+.preview-stage iframe{width:100%;height:100%;border:0}
+.preview-controls{display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:10px;align-items:end}
+.preview-controls input[type=range]{padding:0}
+.preview-buttons{display:flex;gap:8px}
+.preview-buttons button{width:auto;margin:0;padding:8px 10px;font-size:14px}
+.file-list{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.file-list button{width:auto;margin:0;padding:6px 9px;font-size:13px;background:#e5eef6;color:#1769aa;border:1px solid #cfe3f3}
+.file-list button.active{background:#1769aa;color:#fff}
+.preview-status{font-size:13px;color:#555;margin-top:8px}
+@media (max-width:520px){.grid{grid-template-columns:1fr}.preview-controls{grid-template-columns:1fr}}
 </style></head><body><main>
 <div class="brand">
   {% if logo_url %}<img src="{{ logo_url }}" alt="iPRINT iCARE logo">{% endif %}
@@ -79,7 +99,7 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
 {% if pending %}
 <section class="pending">
   <h2>Files waiting after editing</h2>
-  <p class="note" style="margin:0 0 8px">Open in Word, edit, save, then press Print. These files are not printed until you confirm.</p>
+  <p class="note" style="margin:0 0 8px">Open in Word, edit, save, then press Print. These files are not printed until you confirm. Printed files are deleted automatically shortly after printing.</p>
   {% for item in pending %}
   <div class="pending-row">
     <div class="pending-info">
@@ -87,7 +107,7 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
       <span class="note">{{ item.meta.paper }} &bull; {{ item.meta.copies }} copy/copies{% if item.meta.print_type == 'word_image' %} &bull; image in Word doc{% endif %}</span>
     </div>
     <form method="post" action="{{ url_for('pending_open', token=item.token) }}"><button class="small gray" type="submit">Open again</button></form>
-    <form method="post" action="{{ url_for('pending_print', token=item.token) }}"><button class="small" type="submit">Print</button></form>
+    <form method="post" action="{{ url_for('pending_print', token=item.token) }}"><button class="small print-btn" type="submit">Print</button></form>
     <form method="post" action="{{ url_for('pending_delete', token=item.token) }}" onsubmit="return confirm('Delete this pending file?')"><button class="small red" type="submit">Delete</button></form>
   </div>
   {% endfor %}
@@ -95,7 +115,31 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
 {% endif %}
 
 <form method="post" enctype="multipart/form-data">
-<label>Document file</label><input type="file" name="file" accept="{{ accept }}" required>
+<label>Document files (select one or more)</label><input type="file" name="files" id="fileInput" accept="{{ accept }}" multiple required>
+
+<div id="previewBox" class="preview">
+  <div class="preview-title">Preview &amp; adjust</div>
+  <div id="fileList" class="file-list" hidden></div>
+  <div id="previewStage" class="preview-stage">
+    <img id="previewImage" src="" alt="Image preview" hidden>
+    <iframe id="previewFrame" title="PDF preview" hidden></iframe>
+  </div>
+  <div id="imageControls" class="preview-controls" hidden>
+    <div>
+      <label for="image_scale">Print size: <span id="scaleValue">100%</span> <span class="note">(100% = fit to page)</span></label>
+      <input type="range" id="image_scale" name="image_scale" min="25" max="100" step="5" value="100">
+    </div>
+    <div class="preview-buttons">
+      <button type="button" id="rotateLeft">&#8630; Rotate</button>
+      <button type="button" id="rotateRight">Rotate &#8631;</button>
+      <input type="hidden" id="image_rotation" name="image_rotation" value="0">
+    </div>
+  </div>
+  <a id="previewOpen" href="#" target="_blank" rel="noopener" hidden style="display:inline-block;margin-top:8px">Open preview in new tab</a>
+  <div id="previewStatus" class="preview-status" hidden></div>
+  <div id="fileSettings"></div>
+</div>
+
 <label>Number of copies</label><select name="copies"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
 <label>Paper size</label><select name="paper"><option value="A4">A4</option><option value="Letter">Letter</option><option value="Legal">Legal</option></select>
 
@@ -175,10 +219,183 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
   <p class="note" style="margin:10px 0 0">Advanced options are applied when supported (best for PDF). Some options may be ignored for Word/images depending on the printer or app.</p>
 </details>
 
-<p class="note">Supported: PDF, Word (DOC/DOCX), Excel, PowerPoint, images, text, and more. Check with the shop attendant before submitting multiple or color copies.</p>
-<button type="submit">Send to print queue</button>
-</form></main></body></html>
+<p class="note">Supported: PDF, Word (DOC/DOCX), Excel, PowerPoint, images, text, and more. Printed files are deleted automatically shortly after printing. Check with the shop attendant before submitting multiple or color copies.</p>
+<button type="submit" id="submit-btn">Send to print queue</button>
+</form>
+<script>
+(function () {
+  var wordBox = document.getElementById('edit_word');
+  var submitBtn = document.getElementById('submit-btn');
+  var printBtns = document.querySelectorAll('.pending-row button.print-btn');
+  function updateMode() {
+    var wordMode = !!(wordBox && wordBox.checked);
+    if (submitBtn) {
+      submitBtn.textContent = wordMode ? 'Send to Word editing' : 'Send to print queue';
+    }
+    for (var i = 0; i < printBtns.length; i++) {
+      printBtns[i].style.display = wordMode ? 'none' : '';
+    }
+  }
+  if (wordBox) { wordBox.addEventListener('change', updateMode); }
+  updateMode();
+
+  var fileInput = document.getElementById('fileInput');
+  var previewBox = document.getElementById('previewBox');
+  var fileList = document.getElementById('fileList');
+  var fileSettings = document.getElementById('fileSettings');
+  var previewImage = document.getElementById('previewImage');
+  var previewFrame = document.getElementById('previewFrame');
+  var previewOpen = document.getElementById('previewOpen');
+  var previewStatus = document.getElementById('previewStatus');
+  var imageControls = document.getElementById('imageControls');
+  var scaleRange = document.getElementById('image_scale');
+  var scaleValue = document.getElementById('scaleValue');
+  var rotationInput = document.getElementById('image_rotation');
+  var rotateLeft = document.getElementById('rotateLeft');
+  var rotateRight = document.getElementById('rotateRight');
+
+  var states = [];
+  var selectedIndex = 0;
+  var buttons = [];
+  var settingInputs = [];
+
+  function isImage(file) { return file.type.indexOf('image/') === 0; }
+  function isPdf(file) { return file.type === 'application/pdf' || /\\.pdf$/i.test(file.name); }
+
+  function applyTransform(save) {
+    var state = states[selectedIndex];
+    if (!state) { return; }
+    if (scaleRange) { scaleRange.value = String(state.scale); }
+    if (previewImage) {
+      previewImage.style.transform = 'rotate(' + state.rotation + 'deg) scale(' + (state.scale / 100) + ')';
+    }
+    if (scaleValue) { scaleValue.textContent = state.scale + '%'; }
+    if (rotationInput) { rotationInput.value = String(state.rotation); }
+    if (save && settingInputs[state.index]) {
+      settingInputs[state.index].value = JSON.stringify({scale: state.scale, rotation: state.rotation});
+    }
+  }
+
+  function selectFile(index) {
+    selectedIndex = index;
+    var state = states[index];
+    if (!state) { return; }
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i]) { buttons[i].className = (i === index ? 'active' : ''); }
+    }
+    previewImage.hidden = true;
+    previewFrame.hidden = true;
+    previewOpen.hidden = true;
+    imageControls.hidden = true;
+    previewFrame.src = '';
+    var prefix = 'Showing ' + (index + 1) + ' of ' + states.length + ': ' + state.file.name + '. ';
+    if (isImage(state.file)) {
+      previewImage.src = state.url;
+      previewImage.hidden = false;
+      imageControls.hidden = false;
+      applyTransform(false);
+      previewStatus.textContent = prefix + 'Adjust size/rotation, then select another file to adjust it.';
+    } else if (isPdf(state.file)) {
+      previewFrame.src = state.url;
+      previewFrame.hidden = false;
+      previewOpen.href = state.url;
+      previewOpen.hidden = false;
+      previewStatus.textContent = prefix + 'PDF preview only. Resize controls apply to images.';
+    } else {
+      previewStatus.textContent = prefix + 'Preview is not available for this file type.';
+    }
+    previewStatus.hidden = false;
+  }
+
+  if (scaleRange) {
+    scaleRange.addEventListener('input', function () {
+      var state = states[selectedIndex];
+      if (!state) { return; }
+      state.scale = parseInt(scaleRange.value, 10);
+      applyTransform(true);
+    });
+  }
+  if (rotateLeft) {
+    rotateLeft.addEventListener('click', function () {
+      var state = states[selectedIndex];
+      if (!state) { return; }
+      state.rotation = (state.rotation + 270) % 360;
+      applyTransform(true);
+    });
+  }
+  if (rotateRight) {
+    rotateRight.addEventListener('click', function () {
+      var state = states[selectedIndex];
+      if (!state) { return; }
+      state.rotation = (state.rotation + 90) % 360;
+      applyTransform(true);
+    });
+  }
+
+  function clearPrevious() {
+    for (var i = 0; i < states.length; i++) {
+      if (states[i] && states[i].url) { URL.revokeObjectURL(states[i].url); }
+    }
+    states = [];
+    buttons = [];
+    settingInputs = [];
+    selectedIndex = 0;
+    if (fileList) { fileList.innerHTML = ''; }
+    if (fileSettings) { fileSettings.innerHTML = ''; }
+  }
+
+  if (fileInput) {
+    fileInput.addEventListener('change', function () {
+      clearPrevious();
+      var chosen = fileInput.files ? Array.prototype.slice.call(fileInput.files) : [];
+      if (!chosen.length) { previewBox.classList.remove('show'); return; }
+      previewBox.classList.add('show');
+
+      for (var i = 0; i < chosen.length; i++) {
+        var file = chosen[i];
+        var state = {index: i, file: file, url: URL.createObjectURL(file), scale: 100, rotation: 0};
+        states.push(state);
+
+        var input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = 'settings_' + i;
+        input.value = JSON.stringify({scale: 100, rotation: 0});
+        if (fileSettings) { fileSettings.appendChild(input); }
+        settingInputs.push(input);
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = (i + 1) + '. ' + file.name;
+        btn.addEventListener('click', (function (idx) {
+          return function () { selectFile(idx); };
+        })(i));
+        if (fileList) { fileList.appendChild(btn); }
+        buttons.push(btn);
+      }
+      if (fileList) { fileList.hidden = false; }
+      selectFile(0);
+    });
+  }
+})();
+</script>
+</main></body></html>
 """
+
+
+@app.errorhandler(RequestEntityTooLarge)
+@app.errorhandler(413)
+def upload_too_large(error):
+    flash("File is too large. Please use a file under 100 MB or ask the shop attendant.")
+    print("Upload too large:", error)
+    return redirect(url_for("upload"))
+
+
+@app.errorhandler(BadRequest)
+@app.errorhandler(400)
+def bad_upload(error):
+    flash("The upload could not be read. Please try again, use a smaller file, or try another browser.")
+    print("Bad upload request:", error)
+    return redirect(url_for("upload"))
 
 
 def get_lan_ip():
@@ -218,18 +435,33 @@ def _clean_options(opts):
     # Allow only simple page-range characters to avoid malformed print settings.
     safe = "".join(ch for ch in page_range if ch.isdigit() or ch in ",- ").strip()
     clean["page_range"] = safe[:50]
+    try:
+        scale = int(opts.get("image_scale", 100))
+    except (TypeError, ValueError):
+        scale = 100
+    clean["image_scale"] = max(25, min(100, scale))
+    try:
+        rotation = int(opts.get("image_rotation", 0))
+    except (TypeError, ValueError):
+        rotation = 0
+    clean["image_rotation"] = rotation if rotation in {0, 90, 180, 270} else 0
     return clean
 
 
 def print_file(path, copies, paper, options=None):
     options = _clean_options(options or {})
     ext = _ext(path)
+    used = [Path(path)]
     if ext in SUMATRA_EXTS:
         _print_with_sumatra(path, copies, paper, options)
     elif ext in IMAGE_EXTS:
-        _print_image(path, copies, paper, options)
+        image_path, rotated = _process_image_file(path, options)
+        if rotated:
+            used.append(image_path)
+        _print_image(image_path, copies, paper, options)
     else:
         _print_with_default_app(path, copies, options)
+    return used
 
 
 def _build_sumatra_settings(paper, options):
@@ -332,6 +564,28 @@ def _safe_upload_name(name):
     return Path(name).name == name and secure_filename(name) == name
 
 
+def _delete_files_later(paths, delay=None):
+    # Wait until the print app has finished reading the file, then remove it.
+    # Retries handle Windows file locks (e.g., a document still open in Word).
+    if delay is None:
+        delay = DELETE_AFTER_SECONDS
+    paths = [Path(p) for p in paths]
+
+    def cleanup():
+        if delay > 0:
+            time.sleep(delay)
+        for path in paths:
+            for attempt in range(DELETE_RETRIES):
+                try:
+                    path.unlink(missing_ok=True)
+                    break
+                except OSError:
+                    if attempt + 1 < DELETE_RETRIES:
+                        time.sleep(DELETE_RETRY_SECONDS)
+
+    threading.Thread(target=cleanup, daemon=True).start()
+
+
 def _open_default_app(path):
     path_str = str(path)
     try:
@@ -368,6 +622,26 @@ $word.Visible = $true
     return False, err
 
 
+def _process_image_file(path, options):
+    # Apply the rotation chosen on the phone. Print size scaling is applied later
+    # by the printer/Word wrapper, so no pixels are lost here.
+    rotation = int(options.get("image_rotation", 0) or 0)
+    if rotation == 0:
+        return path, False
+    with PILImage.open(path) as img:
+        img = ImageOps.exif_transpose(img)
+        rotated = img.rotate(-rotation, expand=True, fillcolor="white")
+        out_path = path.with_name(path.stem + "_rotated.png")
+        if rotated.mode in ("RGBA", "P", "LA"):
+            rgba = rotated.convert("RGBA")
+            bg = PILImage.new("RGBA", rgba.size, "white")
+            bg.alpha_composite(rgba)
+            bg.convert("RGB").save(out_path, "PNG")
+        else:
+            rotated.convert("RGB").save(out_path, "PNG")
+    return out_path, True
+
+
 def _page_size_emu(paper):
     sizes = {
         "A4": (Inches(8.27), Inches(11.69)),
@@ -399,6 +673,8 @@ def _make_word_doc_from_image(image_path, out_path, paper, options, image_size):
     with PILImage.open(image_path) as im:
         img_w, img_h = im.size
     fraction = {"fit": 1.0, "wide": 0.9, "half": 0.5}.get(image_size, 1.0)
+    scale = max(0.25, min(1.0, int(options.get("image_scale", 100) or 100) / 100))
+    fraction *= scale
     width = int(max_w * fraction)
     height = int(width * img_h / img_w)
     if height > max_h:
@@ -417,8 +693,11 @@ def _prepare_edit_file(path, paper, options, image_size):
     files = [path]
     note = ""
     if ext in IMAGE_EXTS:
+        image_path, rotated = _process_image_file(path, options)
+        if rotated:
+            files.append(image_path)
         docx_path = path.with_name(path.stem + "_word.docx")
-        _make_word_doc_from_image(path, docx_path, paper, options, image_size)
+        _make_word_doc_from_image(image_path, docx_path, paper, options, image_size)
         files.append(docx_path)
         print_path = docx_path
         print_type = "word_image"
@@ -478,6 +757,7 @@ def _print_image(path, copies, paper, options=None):
     orientation = _ps_escape(options.get("orientation", ""))
     paper_type = _ps_escape(options.get("paper_type", ""))
     copies_n = int(copies)
+    scale = max(0.25, min(1.0, int(options.get("image_scale", 100) or 100) / 100))
     script = rf"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -488,6 +768,7 @@ $colorMode = '{color_mode}'
 $orientation = '{orientation}'
 $paperType = '{paper_type}'
 $copies = {copies_n}
+$scale = {scale}
 $img = [System.Drawing.Image]::FromFile($path)
 $doc = New-Object System.Drawing.Printing.PrintDocument
 if ($printer -ne '') {{ $doc.PrinterSettings.PrinterName = $printer }}
@@ -519,7 +800,7 @@ $doc.add_PrintPage({{
   param($sender, $e)
   $imgSize = $img.Size
   $bounds = $e.MarginBounds
-  $ratio = [Math]::Min($bounds.Width / $imgSize.Width, $bounds.Height / $imgSize.Height)
+  $ratio = [Math]::Min($bounds.Width / $imgSize.Width, $bounds.Height / $imgSize.Height) * $scale
   $w = [int]($imgSize.Width * $ratio)
   $h = [int]($imgSize.Height * $ratio)
   $x = $bounds.Left + [int](($bounds.Width - $w) / 2)
@@ -586,11 +867,24 @@ def pending_print(token):
         paper = "A4"
     options = _clean_options(meta.get("options") or {})
     try:
-        print_file(UPLOAD_DIR / print_name, copies, paper, options)
+        used = print_file(UPLOAD_DIR / print_name, copies, paper, options)
         meta["printed"] = True
         meta["printed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         _save_meta(token, meta)
-        flash(f"Printed: {meta.get('original_name', print_name)} ({copies} copy/copies).")
+        to_delete = [
+            UPLOAD_DIR / name for name in (meta.get("files") or [])
+            if _safe_upload_name(name)
+        ]
+        existing = {p.name for p in to_delete}
+        for path in used:
+            if _safe_upload_name(path.name) and path.name not in existing:
+                to_delete.append(path)
+                existing.add(path.name)
+        meta_path = _meta_path(token)
+        if meta_path:
+            to_delete.append(meta_path)
+        _delete_files_later(to_delete)
+        flash(f"Printed: {meta.get('original_name', print_name)} ({copies} copy/copies). Files will be removed shortly.")
     except Exception as e:
         flash("Printing failed. Please tell the shop attendant.")
         print("Pending print error:", e)
@@ -627,16 +921,12 @@ def pending_delete(token):
 @app.route("/", methods=["GET", "POST"])
 def upload():
     if request.method == "POST":
-        f = request.files.get("file")
-        if not f or not f.filename:
-            flash("Choose a file first.")
+        uploaded = request.files.getlist("files") or request.files.getlist("file")
+        uploaded = [f for f in uploaded if f and f.filename]
+        if not uploaded:
+            flash("Choose at least one file first.")
             return redirect(url_for("upload"))
-        name = secure_filename(f.filename)
-        ext = _ext(name)
-        if not ext or ext not in ALLOWED:
-            allowed_list = ", ".join(sorted(ALLOWED))
-            flash(f"File type not supported. Allowed: {allowed_list}")
-            return redirect(url_for("upload"))
+
         try:
             copies = max(1, min(5, int(request.form.get("copies", "1"))))
         except ValueError:
@@ -644,62 +934,120 @@ def upload():
         paper = request.form.get("paper", "A4")
         if paper not in {"A4", "Letter", "Legal"}:
             paper = "A4"
-        options = _clean_options({
+        base_options = _clean_options({
             "page_subset": request.form.get("page_subset", ""),
             "color_mode": request.form.get("color_mode", ""),
             "duplex": request.form.get("duplex", ""),
             "orientation": request.form.get("orientation", ""),
             "paper_type": request.form.get("paper_type", ""),
             "page_range": request.form.get("page_range", ""),
+            "image_scale": request.form.get("image_scale", "100"),
+            "image_rotation": request.form.get("image_rotation", "0"),
         })
         edit_word = request.form.get("edit_word") == "1"
         image_size = _clean_image_size(request.form.get("image_word_size", "fit"))
-        stamp = _new_stamp()
-        saved_name = f"{PENDING_PREFIX}{stamp}_{name}" if edit_word else f"{stamp}_{name}"
-        path = UPLOAD_DIR / saved_name
-        f.save(path)
 
-        if edit_word:
+        def options_for(index):
+            raw = request.form.get(f"settings_{index}", "")
+            data = {}
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                except (TypeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    data = parsed
+            opts = dict(base_options)
+            opts["image_scale"] = data.get("scale", base_options.get("image_scale", 100))
+            opts["image_rotation"] = data.get("rotation", base_options.get("image_rotation", 0))
+            return _clean_options(opts)
+
+        sent = []
+        prepared = []
+        opened_notes = []
+        prep_notes = set()
+        skipped = []
+        failed = []
+
+        for index, f in enumerate(uploaded):
+            original_name = f.filename
+            name = secure_filename(original_name)
+            ext = _ext(name)
+            if not ext or ext not in ALLOWED:
+                skipped.append(original_name)
+                continue
+            options = options_for(index)
+            stamp = _new_stamp()
+            saved_name = f"{PENDING_PREFIX}{stamp}_{name}" if edit_word else f"{stamp}_{name}"
+            path = UPLOAD_DIR / saved_name
             try:
-                print_path, files, print_type, prep_note = _prepare_edit_file(
-                    path, paper, options, image_size
-                )
-                meta = {
-                    "original_name": name,
-                    "files": [p.name for p in files],
-                    "print_path": print_path.name,
-                    "print_type": print_type,
-                    "copies": copies,
-                    "paper": paper,
-                    "options": options,
-                    "image_size": image_size,
-                    "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "printed": False,
-                }
-                _save_meta(saved_name, meta)
-                opened_in_word, err = _open_in_word(print_path)
-                if opened_in_word:
-                    flash(f"Opened in Word: {name}. Edit and save it, then press Print in the waiting list.")
-                else:
-                    flash(f"Opened in the default app (Word did not open this file): {name}. Edit and save it, then press Print in the waiting list.")
-                    if err:
-                        print("Word open fallback:", err)
-                if prep_note:
-                    flash(prep_note)
+                f.save(path)
             except Exception as e:
-                flash("File received, but opening it for editing failed. Please tell the shop attendant.")
-                print("Edit preparation error:", e)
-            return redirect(url_for("upload"))
+                failed.append(name)
+                print("Save upload error:", e)
+                continue
 
-        try:
-            print_file(path, copies, paper, options)
+            if edit_word:
+                try:
+                    print_path, files, print_type, prep_note = _prepare_edit_file(
+                        path, paper, options, image_size
+                    )
+                    meta = {
+                        "original_name": name,
+                        "files": [p.name for p in files],
+                        "print_path": print_path.name,
+                        "print_type": print_type,
+                        "copies": copies,
+                        "paper": paper,
+                        "options": options,
+                        "image_size": image_size,
+                        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "printed": False,
+                    }
+                    _save_meta(saved_name, meta)
+                except Exception as e:
+                    failed.append(name)
+                    print("Edit preparation error:", e)
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    continue
+                prepared.append(name)
+                if prep_note:
+                    prep_notes.add(prep_note)
+                try:
+                    opened_in_word, err = _open_in_word(print_path)
+                    opened_notes.append((name, opened_in_word, err))
+                except Exception as e:
+                    opened_notes.append((name, False, str(e)))
+                    print("Open-for-edit error:", e)
+            else:
+                try:
+                    used = print_file(path, copies, paper, options)
+                    _delete_files_later(used)
+                    sent.append((name, ext))
+                except Exception as e:
+                    failed.append(name)
+                    print("Print error:", e)
+
+        if skipped:
+            flash("Skipped unsupported file type(s): " + ", ".join(skipped[:5]))
+        if sent:
             note = ""
-            if ext not in SUMATRA_EXTS:
-                note = " (Printed via default app; advanced options may be limited.)"
-            flash(f"Submitted: {name} ({copies} copy/copies).{note} Please wait for the shop attendant.")
-        except Exception as e:
-            flash("File received, but printing failed. Please tell the shop attendant.")
-            print("Print error:", e)
+            if any(ext not in SUMATRA_EXTS for _, ext in sent):
+                note = " Some files were printed via the default app; advanced options may be limited."
+            flash(f"Submitted {len(sent)} file(s).{note} Files will be removed shortly after printing.")
+        if prepared:
+            flash("Opened " + str(len(prepared)) + " file(s) for editing: " + ", ".join(prepared[:5]) + ". Edit and save them, then press Print in the waiting list.")
+            if any(not ok for _, ok, _ in opened_notes):
+                flash("Some files opened in the default app because Word could not open them.")
+        for note in prep_notes:
+            flash(note)
+        if failed:
+            flash("Could not process: " + ", ".join(failed[:5]) + ". Please tell the shop attendant.")
+        if not sent and not prepared:
+            flash("No supported files were submitted.")
         return redirect(url_for("upload"))
     logo_url = url_for("logo") if (APP_DIR / "logo.png").exists() else None
     return render_template_string(PAGE, accept=ACCEPT, logo_url=logo_url, pending=_pending_items())
