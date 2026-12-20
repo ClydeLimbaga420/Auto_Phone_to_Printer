@@ -31,7 +31,7 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 ## Preview, resize, and multiple files
 
 1. Choose **one or more files** on the upload page.
-2. Every selected file is shown in a clear list with its number, thumbnail/icon, name, size, and type. Tap a file row to preview/adjust it, or use its **trash button** to remove it before sending.
+2. Every selected file is shown in a clear list with its number, thumbnail/icon, name, size, and type. Tap a file row to preview/adjust it, or use its **trash icon** to remove it before sending.
 3. A preview appears immediately:
    - **Images**: shown in the page. Use **Print size** (25%–100% of fit-to-page) and **Rotate** buttons to adjust before sending.
    - **PDFs**: shown in an embedded preview with an **Open preview in new tab** link. Resize controls do not apply to PDFs.
@@ -49,7 +49,7 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 6. Edit/size/crop the file in Word and **save** it.
 7. Back on the webpage, find each file under **"Files waiting after editing"** and press **Print** when it is ready.
 
-Each selected file becomes its own waiting-list item. The waiting list also has **Open again** and **Delete** buttons. Print settings from the original upload are remembered.
+Each selected file becomes its own waiting-list item. The waiting list also has **Open again**, **Print**, and **Delete** (trash icon) buttons. Print settings from the original upload are remembered.
 
 ## Software needed
 

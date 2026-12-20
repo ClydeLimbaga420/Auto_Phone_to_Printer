@@ -87,8 +87,11 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
 .file-row{display:flex;align-items:center;gap:6px;background:#fff;border:1px solid #d7e3ee;border-radius:8px}
 .file-row.active{background:#eaf4fb;border-color:#1769aa;box-shadow:inset 0 0 0 1px #1769aa}
 .file-open{flex:1 1 auto;width:auto;margin:0;padding:8px 10px;border:0;background:transparent;color:#222;font-size:14px;text-align:left;display:flex;align-items:center;gap:10px;border-radius:8px}
-.file-remove{flex:0 0 auto;width:38px;height:38px;margin:0 8px 0 0;padding:0;border:1px solid #f3c2c2;border-radius:8px;background:#fff1f1;color:#b91c1c;font-size:18px;line-height:1}
+.file-remove{flex:0 0 auto;width:38px;height:38px;margin:0 8px 0 0;padding:0;border:1px solid #f3c2c2;border-radius:8px;background:#fff1f1;color:#b91c1c;line-height:1}
 .file-remove:hover{background:#ffe0e0}
+.trash-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
+.file-remove .trash-icon{width:18px;height:18px;vertical-align:middle}
+.pending-row button .trash-icon{width:14px;height:14px;margin-right:4px}
 .file-index{flex:0 0 26px;height:26px;border-radius:50%;background:#1769aa;color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:bold}
 .file-thumb{flex:0 0 38px;width:38px;height:38px;object-fit:cover;border-radius:6px;background:#f1f5f9;border:1px solid #e2e8f0}
 .file-icon{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:bold;color:#1769aa}
@@ -121,7 +124,7 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     </div>
     <form method="post" action="{{ url_for('pending_open', token=item.token) }}"><button class="small gray" type="submit">Open again</button></form>
     <form method="post" action="{{ url_for('pending_print', token=item.token) }}"><button class="small print-btn" type="submit">Print</button></form>
-    <form method="post" action="{{ url_for('pending_delete', token=item.token) }}" onsubmit="return confirm('Delete this pending file?')"><button class="small red" type="submit">&#128465; Delete</button></form>
+    <form method="post" action="{{ url_for('pending_delete', token=item.token) }}" onsubmit="return confirm('Delete this pending file?')"><button class="small red" type="submit"><svg class="trash-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg> Delete</button></form>
   </div>
   {% endfor %}
 </section>
@@ -277,6 +280,13 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
   var buttons = [];
   var rows = [];
   var settingInputs = [];
+  var trashSvg = '<svg class="trash-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="M3 6h18"></path>' +
+    '<path d="M8 6V4h8v2"></path>' +
+    '<path d="M19 6l-1 14H6L5 6"></path>' +
+    '<path d="M10 11v6"></path>' +
+    '<path d="M14 11v6"></path>' +
+    '</svg>';
 
   function isImage(file) { return file.type.indexOf('image/') === 0; }
   function isPdf(file) { return file.type === 'application/pdf' || /\\.pdf$/i.test(file.name); }
@@ -446,7 +456,7 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     remove.className = 'file-remove';
     remove.setAttribute('aria-label', 'Remove ' + file.name);
     remove.title = 'Remove ' + file.name;
-    remove.innerHTML = '&#128465;';
+    remove.innerHTML = trashSvg;
     remove.addEventListener('click', function () { removeFile(index); });
 
     row.appendChild(open);
