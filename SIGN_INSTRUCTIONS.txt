@@ -1,0 +1,23 @@
+iPRINT iCARE - How to make the QR codes and A4 sign
+===================================================
+
+1. Double-click `make_sign.bat` (a black console window opens).
+2. It asks for:
+   - Wi-Fi network name (press Enter to accept GlobeAtHome_928E6_2.4)
+   - Printing webpage URL (press Enter to accept http://192.168.254.167:5000)
+   - Wi-Fi password (typed invisibly on your PC; NOT shown/saved in chat or files)
+3. Wait for "Done". The `sign` folder now contains:
+   - wifi_qr.png        -> QR 1: connects phone to Wi-Fi
+   - print_qr.png       -> QR 2: opens the printing webpage
+   - print_sign.html    -> A4 sign preview (open in browser, click "Print this sign")
+   - print_sign_a4.png  -> A4 sign image (send to printer)
+
+Before putting the sign up
+- Keep the Windows printing server running (start_print_server.bat).
+- Make sure the PC keeps IP 192.168.254.167 (reserve it on the router if possible).
+- Allow TCP port 5000 through Windows Firewall on your private network.
+- Test both QR codes with an Android phone.
+
+Important: Two QR codes are needed. Scanning a Wi-Fi QR does not automatically open the printing webpage on every phone.
+
+Note: The Wi-Fi password is only encoded into the QR image and is never written to a text file or source code.

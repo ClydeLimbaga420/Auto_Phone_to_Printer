@@ -9,6 +9,7 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 - Uploaded files are saved to `print_queue/` and sent to the printer.
 - Supports **1–5 copies** and **A4 / Letter / Legal** paper size selection.
 - Optional print options (best-effort): page range, odd/even pages, color/grayscale, one/two-sided, orientation, and paper type.
+- Optional **edit-in-Word workflow**: upload with "Open in Word on this PC before printing", edit/save on the desktop, then print from the waiting list.
 
 ## Supported file types
 
@@ -24,6 +25,17 @@ A small local web app for a Windows PC that lets phones on the same Wi-Fi upload
 - **Images** are printed using the built-in Windows .NET printing API (no shell "Print" file association required). Copies and paper size are applied.
 - **Office/other documents** are printed via the Windows default app's print command for that file type. The matching app must be installed (e.g., Microsoft Word for `.docx`, Excel for `.xlsx`) and able to print on this PC. Paper size/printer control may depend on that app's defaults.
 - For best/most reliable results, use **PDF**.
+
+## Edit in Word before printing
+
+1. On the upload page, tick **"Open in Word on this PC before printing"**.
+2. Optionally choose **Image size in Word** (images are automatically placed into a Word document).
+3. Send the file. It is **not printed yet**.
+4. On the Windows PC, the file opens in Microsoft Word (or the default app for unsupported types).
+5. Edit/size/crop the file in Word and **save** it.
+6. Back on the webpage, find the file under **"Files waiting after editing"** and press **Print**.
+
+The waiting list also has **Open again** and **Delete** buttons. Print settings from the original upload are remembered.
 
 ## Setup
 

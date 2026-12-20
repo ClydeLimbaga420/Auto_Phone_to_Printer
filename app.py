@@ -1,6 +1,11 @@
 from flask import Flask, request, render_template_string, redirect, url_for, flash, send_from_directory
 from werkzeug.utils import secure_filename
-import os, subprocess, socket, threading, time
+from docx import Document
+from docx.enum.section import WD_ORIENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Emu, Inches
+from PIL import Image as PILImage
+import json, os, subprocess, socket, threading, time, uuid
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
@@ -46,6 +51,20 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
 .grid .full{grid-column:1 / -1}
 .grid label{margin:0 0 5px;font-size:14px}
 .grid input,.grid select{padding:10px;font-size:14px}
+.checkrow{display:flex;align-items:flex-start;gap:10px;margin-top:16px;background:#f0f7fc;border:1px solid #cfe3f3;border-radius:10px;padding:12px}
+.checkrow input{width:20px;height:20px;margin:2px 0 0;flex:0 0 auto;padding:0}
+.checkrow label{margin:0;font-weight:bold;font-size:15px}
+.checkrow .hint{display:block;font-weight:normal;color:#555;font-size:13px;margin-top:3px}
+.pending{margin:18px 0;padding:14px;border:2px solid #f0b429;background:#fffaf0;border-radius:12px}
+.pending h2{font-size:18px;color:#8a3b00;margin:0 0 6px}
+.pending-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-top:1px solid #f3d9a8}
+.pending-row:first-of-type{border-top:0}
+.pending-info{flex:1 1 190px;min-width:0}
+.pending-info strong{display:block;overflow-wrap:anywhere}
+.pending-row form{flex:0 0 auto;margin:0}
+.pending-row button.small{width:auto;margin:0;padding:8px 10px;font-size:13px}
+.pending-row button.gray{background:#6b7280}
+.pending-row button.red{background:#b91c1c}
 @media (max-width:520px){.grid{grid-template-columns:1fr}}
 </style></head><body><main>
 <div class="brand">
@@ -56,10 +75,51 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
   </div>
 </div>
 {% with messages = get_flashed_messages() %}{% if messages %}{% for m in messages %}<p class="msg">{{m}}</p>{% endfor %}{% endif %}{% endwith %}
+
+{% if pending %}
+<section class="pending">
+  <h2>Files waiting after editing</h2>
+  <p class="note" style="margin:0 0 8px">Open in Word, edit, save, then press Print. These files are not printed until you confirm.</p>
+  {% for item in pending %}
+  <div class="pending-row">
+    <div class="pending-info">
+      <strong>{{ item.meta.original_name }}</strong>
+      <span class="note">{{ item.meta.paper }} &bull; {{ item.meta.copies }} copy/copies{% if item.meta.print_type == 'word_image' %} &bull; image in Word doc{% endif %}</span>
+    </div>
+    <form method="post" action="{{ url_for('pending_open', token=item.token) }}"><button class="small gray" type="submit">Open again</button></form>
+    <form method="post" action="{{ url_for('pending_print', token=item.token) }}"><button class="small" type="submit">Print</button></form>
+    <form method="post" action="{{ url_for('pending_delete', token=item.token) }}" onsubmit="return confirm('Delete this pending file?')"><button class="small red" type="submit">Delete</button></form>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
 <form method="post" enctype="multipart/form-data">
 <label>Document file</label><input type="file" name="file" accept="{{ accept }}" required>
 <label>Number of copies</label><select name="copies"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
 <label>Paper size</label><select name="paper"><option value="A4">A4</option><option value="Letter">Letter</option><option value="Legal">Legal</option></select>
+
+<div class="checkrow">
+  <input type="checkbox" id="edit_word" name="edit_word" value="1">
+  <label for="edit_word">Open in Word on this PC before printing
+    <span class="hint">Edit and save on the desktop, then press Print above. Images are placed into a Word document automatically.</span>
+  </label>
+</div>
+
+<details>
+  <summary>Editing options (optional)</summary>
+  <div class="grid">
+    <div class="full">
+      <label>Image size in Word (for image uploads)</label>
+      <select name="image_word_size">
+        <option value="fit">Fit to page (recommended)</option>
+        <option value="wide">Wide (90% of page width)</option>
+        <option value="half">Half page width</option>
+      </select>
+    </div>
+  </div>
+  <p class="note" style="margin:10px 0 0">These options apply only when "Open in Word" is selected. You can still resize/crop manually in Word.</p>
+</details>
 
 <details>
   <summary>More print options (optional)</summary>
@@ -138,6 +198,8 @@ def _ext(path):
 
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "webp"}
+WORD_DOC_EXTS = {"doc", "docx", "rtf", "odt", "txt", "pdf"}
+PENDING_PREFIX = "EDIT_"
 
 
 def _clean_options(opts):
@@ -216,6 +278,159 @@ def _run_powershell(script, env=None):
         text=True,
         env=env,
     )
+
+
+# ---------- Edit-in-Word workflow ----------
+
+def _clean_image_size(value):
+    val = (value or "").strip().lower()
+    return val if val in {"fit", "wide", "half"} else "fit"
+
+
+def _new_stamp():
+    return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+
+
+def _meta_path(token):
+    if not token or not token.startswith(PENDING_PREFIX) or secure_filename(token) != token:
+        return None
+    path = UPLOAD_DIR / f"{token}.json"
+    return path if path.is_file() else None
+
+
+def _load_meta(token):
+    path = _meta_path(token)
+    if not path:
+        return None
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def _save_meta(token, meta):
+    (UPLOAD_DIR / f"{token}.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def _pending_items():
+    items = []
+    for path in sorted(UPLOAD_DIR.glob(f"{PENDING_PREFIX}*.json")):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("printed"):
+            continue
+        items.append({"token": path.stem, "meta": meta})
+    return items
+
+
+def _safe_upload_name(name):
+    return Path(name).name == name and secure_filename(name) == name
+
+
+def _open_default_app(path):
+    path_str = str(path)
+    try:
+        os.startfile(path_str, "open")
+        return None
+    except OSError:
+        env = {**os.environ, "OPEN_FILE": path_str}
+        proc = _run_powershell("Start-Process -FilePath $env:OPEN_FILE", env=env)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout or "Could not open file.").strip())
+        return None
+
+
+def _open_in_word(path):
+    # Open the file in Microsoft Word on this Windows PC using COM automation.
+    # Falls back to the default app if Word is not installed or cannot open this type.
+    env = {**os.environ, "WORD_FILE": str(path)}
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$path = $env:WORD_FILE
+try {
+  $word = [Runtime.InteropServices.Marshal]::GetActiveObject('Word.Application')
+} catch {
+  $word = New-Object -ComObject Word.Application
+}
+$word.Visible = $true
+[void]$word.Documents.Open($path, $false, $false)
+"""
+    proc = _run_powershell(script, env=env)
+    if proc.returncode == 0:
+        return True, ""
+    err = (proc.stderr or proc.stdout or "").strip()
+    _open_default_app(path)
+    return False, err
+
+
+def _page_size_emu(paper):
+    sizes = {
+        "A4": (Inches(8.27), Inches(11.69)),
+        "Letter": (Inches(8.5), Inches(11)),
+        "Legal": (Inches(8.5), Inches(14)),
+    }
+    return sizes.get(paper, sizes["A4"])
+
+
+def _make_word_doc_from_image(image_path, out_path, paper, options, image_size):
+    # Put the image into a Word document so the attendant can resize/crop it in Word.
+    doc = Document()
+    section = doc.sections[0]
+    page_w, page_h = _page_size_emu(paper)
+    if options.get("orientation") == "landscape":
+        page_w, page_h = page_h, page_w
+        section.orientation = WD_ORIENT.LANDSCAPE
+    else:
+        section.orientation = WD_ORIENT.PORTRAIT
+    section.page_width = page_w
+    section.page_height = page_h
+    section.top_margin = Inches(0.5)
+    section.bottom_margin = Inches(0.5)
+    section.left_margin = Inches(0.5)
+    section.right_margin = Inches(0.5)
+
+    max_w = int(section.page_width - section.left_margin - section.right_margin)
+    max_h = int(section.page_height - section.top_margin - section.bottom_margin)
+    with PILImage.open(image_path) as im:
+        img_w, img_h = im.size
+    fraction = {"fit": 1.0, "wide": 0.9, "half": 0.5}.get(image_size, 1.0)
+    width = int(max_w * fraction)
+    height = int(width * img_h / img_w)
+    if height > max_h:
+        height = max_h
+        width = int(height * img_w / img_h)
+
+    para = doc.add_paragraph()
+    para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    para.paragraph_format.space_after = 0
+    para.add_run().add_picture(str(image_path), width=Emu(width), height=Emu(height))
+    doc.save(out_path)
+
+
+def _prepare_edit_file(path, paper, options, image_size):
+    ext = _ext(path)
+    files = [path]
+    note = ""
+    if ext in IMAGE_EXTS:
+        docx_path = path.with_name(path.stem + "_word.docx")
+        _make_word_doc_from_image(path, docx_path, paper, options, image_size)
+        files.append(docx_path)
+        print_path = docx_path
+        print_type = "word_image"
+        note = "Image was placed into a Word document for editing."
+    elif ext in WORD_DOC_EXTS:
+        print_path = path
+        print_type = "word"
+    else:
+        print_path = path
+        print_type = "default"
+        note = "This file type may open in its default app instead of Word."
+    return print_path, files, print_type, note
 
 
 def _print_with_default_app(path, copies, options=None):
@@ -325,6 +540,90 @@ def logo():
     return send_from_directory(APP_DIR, "logo.png")
 
 
+@app.route("/pending/<token>/open", methods=["POST"])
+def pending_open(token):
+    meta = _load_meta(token)
+    if not meta:
+        flash("Pending file not found.")
+        return redirect(url_for("upload"))
+    names = meta.get("files") or []
+    print_name = meta.get("print_path") or (names[0] if names else "")
+    if not _safe_upload_name(print_name):
+        flash("Pending file name is invalid.")
+        return redirect(url_for("upload"))
+    path = UPLOAD_DIR / print_name
+    if not path.is_file():
+        flash("Pending file is missing. It may have been deleted.")
+        return redirect(url_for("upload"))
+    try:
+        opened_in_word, err = _open_in_word(path)
+        if opened_in_word:
+            flash(f"Opened in Word: {meta.get('original_name', print_name)}. Edit and save it, then press Print.")
+        else:
+            flash(f"Opened in the default app (Word did not open this file): {meta.get('original_name', print_name)}. Edit and save it, then press Print.")
+            if err:
+                print("Word open fallback:", err)
+    except Exception as e:
+        flash("Could not open the file for editing. Please tell the shop attendant.")
+        print("Open-for-edit error:", e)
+    return redirect(url_for("upload"))
+
+
+@app.route("/pending/<token>/print", methods=["POST"])
+def pending_print(token):
+    meta = _load_meta(token)
+    if not meta:
+        flash("Pending file not found.")
+        return redirect(url_for("upload"))
+    names = meta.get("files") or []
+    print_name = meta.get("print_path") or (names[0] if names else "")
+    if not _safe_upload_name(print_name) or not (UPLOAD_DIR / print_name).is_file():
+        flash("Pending file is missing. It may have been deleted.")
+        return redirect(url_for("upload"))
+    copies = max(1, min(5, int(meta.get("copies", 1))))
+    paper = meta.get("paper", "A4")
+    if paper not in {"A4", "Letter", "Legal"}:
+        paper = "A4"
+    options = _clean_options(meta.get("options") or {})
+    try:
+        print_file(UPLOAD_DIR / print_name, copies, paper, options)
+        meta["printed"] = True
+        meta["printed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        _save_meta(token, meta)
+        flash(f"Printed: {meta.get('original_name', print_name)} ({copies} copy/copies).")
+    except Exception as e:
+        flash("Printing failed. Please tell the shop attendant.")
+        print("Pending print error:", e)
+    return redirect(url_for("upload"))
+
+
+@app.route("/pending/<token>/delete", methods=["POST"])
+def pending_delete(token):
+    meta = _load_meta(token)
+    if not meta:
+        flash("Pending file not found.")
+        return redirect(url_for("upload"))
+    removed = True
+    for name in meta.get("files") or []:
+        if not _safe_upload_name(name):
+            removed = False
+            continue
+        try:
+            (UPLOAD_DIR / name).unlink(missing_ok=True)
+        except OSError as e:
+            removed = False
+            print("Delete error:", e)
+    meta_path = _meta_path(token)
+    if meta_path:
+        try:
+            meta_path.unlink(missing_ok=True)
+        except OSError as e:
+            removed = False
+            print("Delete meta error:", e)
+    flash("Pending file deleted." if removed else "Some files could not be deleted (they may be open in Word).")
+    return redirect(url_for("upload"))
+
+
 @app.route("/", methods=["GET", "POST"])
 def upload():
     if request.method == "POST":
@@ -338,7 +637,10 @@ def upload():
             allowed_list = ", ".join(sorted(ALLOWED))
             flash(f"File type not supported. Allowed: {allowed_list}")
             return redirect(url_for("upload"))
-        copies = max(1, min(5, int(request.form.get("copies", "1"))))
+        try:
+            copies = max(1, min(5, int(request.form.get("copies", "1"))))
+        except ValueError:
+            copies = 1
         paper = request.form.get("paper", "A4")
         if paper not in {"A4", "Letter", "Legal"}:
             paper = "A4"
@@ -350,9 +652,45 @@ def upload():
             "paper_type": request.form.get("paper_type", ""),
             "page_range": request.form.get("page_range", ""),
         })
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        path = UPLOAD_DIR / f"{stamp}_{name}"
+        edit_word = request.form.get("edit_word") == "1"
+        image_size = _clean_image_size(request.form.get("image_word_size", "fit"))
+        stamp = _new_stamp()
+        saved_name = f"{PENDING_PREFIX}{stamp}_{name}" if edit_word else f"{stamp}_{name}"
+        path = UPLOAD_DIR / saved_name
         f.save(path)
+
+        if edit_word:
+            try:
+                print_path, files, print_type, prep_note = _prepare_edit_file(
+                    path, paper, options, image_size
+                )
+                meta = {
+                    "original_name": name,
+                    "files": [p.name for p in files],
+                    "print_path": print_path.name,
+                    "print_type": print_type,
+                    "copies": copies,
+                    "paper": paper,
+                    "options": options,
+                    "image_size": image_size,
+                    "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "printed": False,
+                }
+                _save_meta(saved_name, meta)
+                opened_in_word, err = _open_in_word(print_path)
+                if opened_in_word:
+                    flash(f"Opened in Word: {name}. Edit and save it, then press Print in the waiting list.")
+                else:
+                    flash(f"Opened in the default app (Word did not open this file): {name}. Edit and save it, then press Print in the waiting list.")
+                    if err:
+                        print("Word open fallback:", err)
+                if prep_note:
+                    flash(prep_note)
+            except Exception as e:
+                flash("File received, but opening it for editing failed. Please tell the shop attendant.")
+                print("Edit preparation error:", e)
+            return redirect(url_for("upload"))
+
         try:
             print_file(path, copies, paper, options)
             note = ""
@@ -364,7 +702,7 @@ def upload():
             print("Print error:", e)
         return redirect(url_for("upload"))
     logo_url = url_for("logo") if (APP_DIR / "logo.png").exists() else None
-    return render_template_string(PAGE, accept=ACCEPT, logo_url=logo_url)
+    return render_template_string(PAGE, accept=ACCEPT, logo_url=logo_url, pending=_pending_items())
 
 
 if __name__ == "__main__":
