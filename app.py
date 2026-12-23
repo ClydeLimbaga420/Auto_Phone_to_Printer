@@ -159,7 +159,7 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
   <div id="fileSettings"></div>
 </div>
 
-<label>Number of copies</label><select name="copies"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+<label for="copies">Number of copies</label><input type="number" id="copies" name="copies" min="1" max="999" step="1" value="1" inputmode="numeric" required>
 <label>Paper size</label><select name="paper"><option value="A4">A4</option><option value="Letter">Letter</option><option value="Legal">Legal</option></select>
 
 <div class="checkrow">
@@ -826,13 +826,16 @@ def _make_word_doc_from_image(image_path, out_path, paper, options, image_size):
         section.orientation = WD_ORIENT.PORTRAIT
     section.page_width = page_w
     section.page_height = page_h
-    section.top_margin = Inches(0.5)
-    section.bottom_margin = Inches(0.5)
-    section.left_margin = Inches(0.5)
-    section.right_margin = Inches(0.5)
+    section.top_margin = Inches(0.1)
+    section.bottom_margin = Inches(0.1)
+    section.left_margin = Inches(0.1)
+    section.right_margin = Inches(0.1)
+    section.header_distance = Inches(0)
+    section.footer_distance = Inches(0)
 
     max_w = int(section.page_width - section.left_margin - section.right_margin)
-    max_h = int(section.page_height - section.top_margin - section.bottom_margin)
+    # Leave a tiny buffer so the inline image plus the paragraph mark never overflows to a second page.
+    max_h = int(section.page_height - section.top_margin - section.bottom_margin - Inches(0.05))
     with PILImage.open(image_path) as im:
         img_w, img_h = im.size
     fraction = {"fit": 1.0, "wide": 0.9, "half": 0.5}.get(image_size, 1.0)
@@ -846,7 +849,9 @@ def _make_word_doc_from_image(image_path, out_path, paper, options, image_size):
 
     para = doc.add_paragraph()
     para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    para.paragraph_format.space_before = 0
     para.paragraph_format.space_after = 0
+    para.paragraph_format.line_spacing = 1.0
     para.add_run().add_picture(str(image_path), width=Emu(width), height=Emu(height))
     doc.save(out_path)
 
@@ -936,6 +941,8 @@ $img = [System.Drawing.Image]::FromFile($path)
 $doc = New-Object System.Drawing.Printing.PrintDocument
 if ($printer -ne '') {{ $doc.PrinterSettings.PrinterName = $printer }}
 $doc.PrinterSettings.Copies = $copies
+# Zero document margins so fit-to-page uses the full printable page area.
+$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
 if ($colorMode -eq 'color') {{ $doc.DefaultPageSettings.Color = $true }}
 elseif ($colorMode -eq 'monochrome') {{ $doc.DefaultPageSettings.Color = $false }}
 if ($orientation -eq 'landscape') {{ $doc.DefaultPageSettings.Landscape = $true }}
@@ -962,12 +969,14 @@ if ($paperType -ne '') {{
 $doc.add_PrintPage({{
   param($sender, $e)
   $imgSize = $img.Size
-  $bounds = $e.MarginBounds
+  # VisibleClipBounds is the printer's full printable area (hard margins only).
+  $bounds = $e.Graphics.VisibleClipBounds
+  if ($bounds.Width -le 0 -or $bounds.Height -le 0) {{ $bounds = $e.MarginBounds }}
   $ratio = [Math]::Min($bounds.Width / $imgSize.Width, $bounds.Height / $imgSize.Height) * $scale
-  $w = [int]($imgSize.Width * $ratio)
-  $h = [int]($imgSize.Height * $ratio)
-  $x = $bounds.Left + [int](($bounds.Width - $w) / 2)
-  $y = $bounds.Top + [int](($bounds.Height - $h) / 2)
+  $w = [single]($imgSize.Width * $ratio)
+  $h = [single]($imgSize.Height * $ratio)
+  $x = $bounds.Left + [single](($bounds.Width - $w) / 2)
+  $y = $bounds.Top + [single](($bounds.Height - $h) / 2)
   $e.Graphics.DrawImage($img, $x, $y, $w, $h)
   $e.HasMorePages = $false
 }})
@@ -1024,7 +1033,7 @@ def pending_print(token):
     if not _safe_upload_name(print_name) or not (UPLOAD_DIR / print_name).is_file():
         flash("Pending file is missing. It may have been deleted.")
         return redirect(url_for("upload"))
-    copies = max(1, min(5, int(meta.get("copies", 1))))
+    copies = max(1, min(999, int(meta.get("copies", 1))))
     paper = meta.get("paper", "A4")
     if paper not in {"A4", "Letter", "Legal"}:
         paper = "A4"
@@ -1106,7 +1115,7 @@ def upload():
             return redirect(url_for("upload"))
 
         try:
-            copies = max(1, min(5, int(request.form.get("copies", "1"))))
+            copies = max(1, min(999, int(request.form.get("copies", "1"))))
         except ValueError:
             copies = 1
         paper = request.form.get("paper", "A4")
