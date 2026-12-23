@@ -1,4 +1,4 @@
-from flask import Flask, request, render_template_string, redirect, url_for, flash, send_from_directory
+from flask import Flask, request, render_template_string, redirect, url_for, flash, send_from_directory, jsonify
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 from docx import Document
@@ -12,6 +12,9 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = APP_DIR / "print_queue"
 UPLOAD_DIR.mkdir(exist_ok=True)
+PREVIEW_DIR = APP_DIR / "preview_cache"
+PREVIEW_DIR.mkdir(exist_ok=True)
+PREVIEW_TTL_SECONDS = 3600
 
 # SumatraPDF handles these well (including paper size/copies settings).
 SUMATRA_EXTS = {"pdf", "xps", "djvu", "cbz", "cbr", "epub", "mobi", "chm"}
@@ -288,6 +291,45 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     '<path d="M14 11v6"></path>' +
     '</svg>';
 
+  function stabilizeState(state) {
+    if (state.readyPromise) { return state.readyPromise; }
+    var original = state.file;
+    state.readyPromise = new Promise(function (resolve) {
+      var done = function () { resolve(); };
+      try {
+        var reader = new FileReader();
+        reader.onload = function () {
+          try {
+            // Copy the selected file into memory right away. Some Android pickers
+            // invalidate the original file URI later, causing ERR_UPLOAD_FILE_CHANGED.
+            var copy = new File([reader.result], original.name, {
+              type: original.type || 'application/octet-stream',
+              lastModified: original.lastModified || Date.now()
+            });
+            state.file = copy;
+          } catch (err) {}
+          done();
+        };
+        reader.onerror = done;
+        reader.readAsArrayBuffer(original);
+      } catch (err) {
+        done();
+      }
+    });
+    return state.readyPromise;
+  }
+
+  function syncFileInput() {
+    if (!fileInput || typeof DataTransfer === 'undefined') { return; }
+    try {
+      var dt = new DataTransfer();
+      for (var i = 0; i < states.length; i++) {
+        dt.items.add(states[i].file);
+      }
+      fileInput.files = dt.files;
+    } catch (err) {}
+  }
+
   function isImage(file) { return file.type.indexOf('image/') === 0; }
   function isPdf(file) { return file.type === 'application/pdf' || /\\.pdf$/i.test(file.name); }
 
@@ -332,11 +374,16 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
       applyTransform(false);
       previewStatus.textContent = prefix + 'Adjust size/rotation, then select another file to adjust it.';
     } else if (isPdf(state.file)) {
-      previewFrame.src = state.url;
-      previewFrame.hidden = false;
-      previewOpen.href = state.url;
-      previewOpen.hidden = false;
-      previewStatus.textContent = prefix + 'PDF preview only. Resize controls apply to images.';
+      if (state.previewUrl) {
+        previewFrame.src = state.previewUrl;
+        previewFrame.hidden = false;
+        previewOpen.href = state.previewUrl;
+        previewOpen.hidden = false;
+        previewStatus.textContent = prefix + 'PDF preview only. Resize controls apply to images.';
+      } else {
+        previewStatus.textContent = prefix + 'Loading PDF preview...';
+        loadPdfPreview(state, prefix);
+      }
     } else {
       previewStatus.textContent = prefix + 'Preview is not available for this file type.';
     }
@@ -368,6 +415,39 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     });
   }
 
+
+  function loadPdfPreview(state, prefix) {
+    if (state.previewUrl || state.previewLoading) { return; }
+    state.previewLoading = true;
+    stabilizeState(state).then(function () {
+      var data = new FormData();
+      data.append('file', state.file);
+      return fetch('/preview-upload', {method: 'POST', body: data});
+    })
+      .then(function (res) {
+        if (!res.ok) { throw new Error('Preview upload failed'); }
+        return res.json();
+      })
+      .then(function (data) {
+        state.previewLoading = false;
+        if (!data || !data.url) { throw new Error('Preview upload failed'); }
+        state.previewUrl = data.url;
+        if (states[selectedIndex] === state) {
+          previewFrame.src = state.previewUrl;
+          previewFrame.hidden = false;
+          previewOpen.href = state.previewUrl;
+          previewOpen.hidden = false;
+          previewStatus.textContent = prefix + 'PDF preview only. Resize controls apply to images.';
+        }
+      })
+      .catch(function () {
+        state.previewLoading = false;
+        if (states[selectedIndex] === state) {
+          previewStatus.textContent = prefix + 'Preview could not be loaded, but the file can still be sent to print.';
+        }
+      });
+  }
+
   function rebuildSettings() {
     if (fileSettings) { fileSettings.innerHTML = ''; }
     settingInputs = [];
@@ -383,12 +463,12 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
       var keep = document.createElement('input');
       keep.type = 'hidden';
       keep.name = 'keep_index';
-      keep.value = String(states[i].sourceIndex);
+      keep.value = String(i);
       if (fileSettings) { fileSettings.appendChild(keep); }
 
       var input = document.createElement('input');
       input.type = 'hidden';
-      input.name = 'settings_' + states[i].sourceIndex;
+      input.name = 'settings_' + i;
       input.value = JSON.stringify({scale: states[i].scale, rotation: states[i].rotation});
       if (fileSettings) { fileSettings.appendChild(input); }
       settingInputs.push(input);
@@ -483,6 +563,7 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
     states.splice(index, 1);
     rebuildSettings();
     rebuildRows();
+    syncFileInput();
     if (!states.length) {
       selectedIndex = 0;
       previewBox.classList.remove('show');
@@ -525,18 +606,43 @@ summary{cursor:pointer;font-weight:bold;color:#1769aa}
       previewBox.classList.add('show');
       if (selectionBox) { selectionBox.hidden = false; }
       for (var i = 0; i < chosen.length; i++) {
-        states.push({
+        var state = {
           index: i,
-          sourceIndex: i,
           file: chosen[i],
           url: URL.createObjectURL(chosen[i]),
           scale: 100,
           rotation: 0
-        });
+        };
+        states.push(state);
+        // Snapshot immediately so gallery/camera URIs stay valid until upload.
+        stabilizeState(state).then(syncFileInput);
       }
       rebuildSettings();
       rebuildRows();
       selectFile(0);
+    });
+  }
+
+  if (fileInput && fileInput.form) {
+    var uploadForm = fileInput.form;
+    var readyToSubmit = false;
+    uploadForm.addEventListener('submit', function (e) {
+      if (readyToSubmit) { return; }
+      if (!states.length) { return; }
+      e.preventDefault();
+      var waits = [];
+      for (var i = 0; i < states.length; i++) {
+        waits.push(stabilizeState(states[i]));
+      }
+      Promise.all(waits).then(function () {
+        syncFileInput();
+        readyToSubmit = true;
+        if (typeof uploadForm.requestSubmit === 'function') {
+          uploadForm.requestSubmit();
+        } else {
+          uploadForm.submit();
+        }
+      });
     });
   }
 })();
@@ -986,6 +1092,39 @@ try {{ $doc.Print() }} finally {{ $doc.Dispose(); $img.Dispose() }}
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
         raise RuntimeError(err or "Image printing failed.")
+
+
+def _cleanup_previews():
+    cutoff = time.time() - PREVIEW_TTL_SECONDS
+    for path in PREVIEW_DIR.iterdir():
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+@app.route("/preview-upload", methods=["POST"])
+def preview_upload():
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "No file"}), 400
+    if _ext(f.filename) != "pdf":
+        return jsonify({"error": "Only PDF previews are supported"}), 400
+    _cleanup_previews()
+    saved_name = f"{uuid.uuid4().hex}.pdf"
+    try:
+        f.save(PREVIEW_DIR / saved_name)
+    except OSError:
+        return jsonify({"error": "Could not save preview"}), 500
+    return jsonify({"url": url_for("preview_file", name=saved_name)})
+
+
+@app.route("/preview/<path:name>")
+def preview_file(name):
+    if not _safe_upload_name(name) or not (PREVIEW_DIR / name).is_file():
+        return "Preview not found", 404
+    return send_from_directory(PREVIEW_DIR, name, mimetype="application/pdf")
 
 
 @app.route("/logo.png")
